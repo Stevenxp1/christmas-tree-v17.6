@@ -175,16 +175,17 @@
   var cvs = document.getElementById("scene");
   var ctx = cvs.getContext("2d");
   var hint = document.getElementById("hint");
+  var captionEl = document.querySelector(".caption");
 
   var W = 1, H = 1, DPR = 1;
-  var cx = 0, cy = 0, treeH = 1, treeR = 1, camD = 1;
+  var cx = 0, cy = 0, cyNow = 0, treeH = 1, treeR = 1, camD = 1;
 
   var foliage = [], lights = [], orns = [], flakes = [], stars = [], sparks = [];
   var spin = 0, dragRot = 0, dragVel = 0, dragging = false, lastX = 0, moved = 0;
   var flash = 0, lastNow = 0;
 
   /* 手势控制相关状态 */
-  var zoom = 1, zoomTarget = 1;
+  var zoom = 1, zoomTarget = 1, zoomVel = 0;
   var bright = 1, brightTarget = 1;
   var handActive = false, handX = 0.5, lastBurst = 0;
   var camRunning = false, hands = null, camera = null;
@@ -225,6 +226,7 @@
     treeR = m * 0.235;
     cx = W / 2;
     cy = H * 0.47 + treeH * 0.04;
+    cyNow = cy;
     camD = treeH * 1.85;
 
     var i, t, y, rad, a, density;
@@ -329,11 +331,11 @@
     var cs = Math.cos(rot), sn = Math.sin(rot);
     var xr = x * cs - z * sn;
     var zr = x * sn + z * cs;
-    var d = camD / zoom;
+    var d = camD;
     var p = d / (d + zr);
-    P.x = cx + xr * p;
-    P.y = cy + y * p;
-    P.s = p;
+    P.x = cx + xr * p * zoom;
+    P.y = cyNow + y * p * zoom;
+    P.s = p * zoom;
     return P;
   }
 
@@ -353,11 +355,11 @@
   }
 
   function drawGround(t){
-    var gx = cx, gy = cy + treeH * 0.5 + treeR * 0.06;
+    var gx = cx, gy = cyNow + (treeH * 0.5 + treeR * 0.06) * zoom;
     ctx.save();
     ctx.translate(gx, gy);
     ctx.scale(1, 0.30);
-    var R = treeR * 2.5;
+    var R = treeR * 2.5 * zoom;
     var grd = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
     grd.addColorStop(0, "rgba(255,196,110," + (0.20 + 0.03 * Math.sin(t * 1.4)) + ")");
     grd.addColorStop(0.42, "rgba(255,150,60,0.13)");
@@ -526,8 +528,22 @@
     dragVel *= Math.pow(0.0025, dt);
     flash *= Math.pow(0.06, dt);
 
-    zoom += (zoomTarget - zoom) * Math.min(1, dt * 5);
+    /* 弹簧式缩放：起步猛、带过冲，放大缩小更夸张 */
+    var zoomAcc = (zoomTarget - zoom) * 110 - zoomVel * 12;
+    zoomVel += zoomAcc * dt;
+    zoom += zoomVel * dt;
+    if (zoom < 0.38){ zoom = 0.38; zoomVel *= 0.25; }
+    if (zoom > 2.5){ zoom = 2.5; zoomVel *= 0.25; }
+    flash = Math.min(1, flash + Math.abs(zoomVel) * dt * 0.05);
+
     bright += (brightTarget - bright) * Math.min(1, dt * 4.5);
+
+    /* 放大时把视觉中心向下移，保证星顶不被裁掉 */
+    cyNow = cy + Math.max(0, zoom - 1) * treeH * 0.45;
+
+    if (captionEl){
+      captionEl.style.opacity = Math.max(0, Math.min(1, 1 - (zoom - 1.05) * 1.5)).toFixed(3);
+    }
 
     var rot = spin + dragRot;
 
@@ -592,7 +608,7 @@
 
   function palmBurst(){
     flash = 1;
-    var sx = cx, sy = cy - treeH * 0.52 * zoom;
+    var sx = cx, sy = cyNow - treeH * 0.52 * zoom;
     for (var i = 0; i < 26; i++){
       var ang = Math.random() * Math.PI * 2, sp = rnd(50, 240);
       sparks.push({
@@ -611,6 +627,7 @@
     if (!lms){
       handActive = false;
       brightTarget = 1;
+      zoomTarget = 1;
       camState("未检测到手 · 请把手放进画面");
       drawOverlay(null);
       return;
@@ -619,32 +636,35 @@
     drawOverlay(lms);
 
     var wrist = lms[0], mid = lms[9];
-    var handSize = Math.hypot(mid.x - wrist.x, mid.y - wrist.y) || 0.12;
 
     /* 左右移动 → 旋转速度与方向 */
     handX = 1 - mid.x;
-
-    /* 手离摄像头越近 → 画面越大 */
-    zoomTarget = clampN(mapN(handSize, 0.11, 0.33, 0.72, 1.55), 0.72, 1.55);
 
     /* 手指伸展数量判断手势 */
     var extended = 0, tips = [8, 12, 16, 20], pips = [6, 10, 14, 18];
     for (var i = 0; i < 4; i++){
       var dTip = Math.hypot(lms[tips[i]].x - wrist.x, lms[tips[i]].y - wrist.y);
       var dPip = Math.hypot(lms[pips[i]].x - wrist.x, lms[pips[i]].y - wrist.y);
-      if (dTip > dPip * 1.25) extended++;
+      if (dTip > dPip * 1.22) extended++;
     }
+    /* 拇指是否张开（拇指尖离食指根部的距离） */
+    var thumbOpen = Math.hypot(lms[4].x - lms[5].x, lms[4].y - lms[5].y) / (Math.hypot(mid.x - wrist.x, mid.y - wrist.y) || 0.12) > 0.75;
 
     if (extended >= 3){
-      brightTarget = 1.15;
-      if (performance.now() - lastBurst > 900){ lastBurst = performance.now(); palmBurst(); }
-      camState("✋ 张开手掌 · 点亮");
-    } else if (extended <= 1){
-      brightTarget = 0.42;
-      camState("✊ 握拳 · 变暗");
+      /* 张开手掌 → 夸张放大 */
+      zoomTarget = 1.72;
+      brightTarget = 1.12;
+      if (performance.now() - lastBurst > 800){ lastBurst = performance.now(); palmBurst(); }
+      camState("✋ 张开手掌 · 放大");
+    } else if (extended <= 1 && !thumbOpen){
+      /* 紧握拳头 → 夸张缩小 */
+      zoomTarget = 0.42;
+      brightTarget = 0.82;
+      camState("✊ 握紧拳头 · 缩小");
     } else {
+      /* 中间状态保持当前大小，只控制旋转 */
       brightTarget = 1;
-      camState("🖐 左右移动旋转 · 靠近放大");
+      camState("🖐 左右移动 · 旋转");
     }
   }
 
@@ -727,6 +747,7 @@
     camRunning = false;
     handActive = false;
     zoomTarget = 1;
+    zoomVel = 0;
     brightTarget = 1;
     try { if (camera && camera.stop) camera.stop(); } catch (err){}
     try {
